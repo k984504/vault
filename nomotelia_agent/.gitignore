@@ -1,0 +1,17 @@
+# Διαπιστευτήρια
+.env
+# Περιβάλλον Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# Είσοδος (προσωπικό έγγραφο) και παραγόμενα δεδομένα
+input/*.docx
+data/*
+!data/.gitkeep
+!data/overrides.example.json
+output/*
+!output/.gitkeep
+logs/*
+!logs/.gitkeep
+*.tmp

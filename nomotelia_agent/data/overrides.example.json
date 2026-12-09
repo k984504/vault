@@ -1,0 +1,4 @@
+{
+  "_comment": "Μετονομάστε σε overrides.json. Για πράξεις με status 'ambiguous' ή 'not_found' ορίστε χειροκίνητα το documentId της Νομοτέλειας (από το URL ...document?...&documentId=XXXX). Ο agent θα ανοίξει απευθείας το έγγραφο χωρίς αναζήτηση.",
+  "ΥΑ_ΥΠΕΝ_ΔΑΟΚΑ_66006_2360_2023": "ΒΑΛΤΕ_ΕΔΩ_ΤΟ_documentId"
+}
