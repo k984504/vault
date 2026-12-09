@@ -1,0 +1,91 @@
+{
+  "_comment": "Κάθε κλειδί δέχεται ΛΙΣΤΑ εναλλακτικών selectors (δοκιμάζονται με τη σειρά, κρατείται ο πρώτος ορατός). Μετά το 'playwright codegen' αντικαταστήστε/προσθέστε στην ΑΡΧΗ κάθε λίστας τους ακριβείς selectors της Νομοτέλειας. Μην χρησιμοποιείτε δυναμικά Wicket ids (#id1a): προτιμήστε [name$='...'], role, label ή κείμενο.",
+
+  "urls": {
+    "login": "https://nomotelia.gr/nservice22/login",
+    "document_by_id": "https://nomotelia.gr/nservice22/document?documentId={document_id}"
+  },
+
+  "login": {
+    "username": ["input[name$='username']", "input[name$='userName']", "input[name$='user']", "input[type='text']"],
+    "password": ["input[name$='password']", "input[type='password']"],
+    "submit": ["button:has-text('Είσοδος')", "input[type='submit'][value*='Είσοδος']", "button[type='submit']", "input[type='submit']"],
+    "logged_in_marker": ["a:has-text('Έξοδος')", "a:has-text('Αποσύνδεση')", "button:has-text('Αποσύνδεση')"],
+    "login_error_marker": ["text=Λάθος", "text=λανθασμένα", ".feedbackPanelERROR"],
+    "already_logged_in_confirm": ["button:has-text('Συνέχεια')", "input[value*='Συνέχεια']", "a:has-text('Συνέχεια')"]
+  },
+
+  "navigation": {
+    "legislation_search": ["a:has-text('Αναζήτηση Νομοθεσίας')", "a:has-text('Νομοθεσία')"],
+    "jurisprudence_search": ["a:has-text('Αναζήτηση Νομολογίας')", "a:has-text('Νομολογία')"],
+    "logout": ["a:has-text('Έξοδος')", "a:has-text('Αποσύνδεση')", "button:has-text('Αποσύνδεση')"]
+  },
+
+  "search_legislation": {
+    "reset": ["button:has-text('Καθαρισμός')", "input[value*='Καθαρισμός']", "input[value*='Νέα']"],
+    "act_type": ["select[name$='eidos']", "select[name$='type']", "select[name$='actType']"],
+    "act_number": ["input[name$='arithmos']", "input[name$='number']", "input[name$='actNumber']"],
+    "act_year": ["input[name$='etos']", "input[name$='year']", "input[name$='actYear']", "select[name$='etos']", "select[name$='year']"],
+    "fek_issue": ["select[name$='teuxos']", "select[name$='teyxos']", "select[name$='fekIssue']", "select[name$='issue']"],
+    "fek_number": ["input[name$='fekNumber']", "input[name$='arithmosFek']", "input[name$='fekNo']"],
+    "fek_year": ["input[name$='fekYear']", "input[name$='etosFek']", "select[name$='fekYear']"],
+    "free_text": ["input[name$='freeText']", "input[name$='keywords']", "input[name$='text']", "input[type='search']"],
+    "submit": ["button:has-text('Αναζήτηση')", "input[type='submit'][value*='Αναζήτηση']", "input[value*='Αναζήτηση']"]
+  },
+
+  "search_jurisprudence": {
+    "reset": ["button:has-text('Καθαρισμός')", "input[value*='Καθαρισμός']"],
+    "court": ["select[name$='court']", "select[name$='dikastirio']"],
+    "decision_number": ["input[name$='arithmos']", "input[name$='number']", "input[name$='decisionNumber']"],
+    "decision_year": ["input[name$='etos']", "input[name$='year']", "select[name$='etos']", "select[name$='year']"],
+    "free_text": ["input[name$='freeText']", "input[name$='keywords']", "input[name$='text']"],
+    "submit": ["button:has-text('Αναζήτηση')", "input[value*='Αναζήτηση']"]
+  },
+
+  "act_type_labels": {
+    "Ν": ["Νόμος", "Ν."],
+    "ΝΔ": ["Νομοθετικό Διάταγμα", "Ν.Δ."],
+    "ΑΝ": ["Αναγκαστικός Νόμος", "Α.Ν."],
+    "ΠΔ": ["Προεδρικό Διάταγμα", "Π.Δ."],
+    "ΥΑ": ["Υπουργική Απόφαση", "Απόφαση", "Υ.Α."],
+    "ΚΥΑ": ["Κοινή Υπουργική Απόφαση", "Υπουργική Απόφαση", "Απόφαση", "Κ.Υ.Α."],
+    "ΑΠΟΦΑΣΗ_ΑΑΔΕ": ["Απόφαση Διοικητή ΑΑΔΕ", "Απόφαση"],
+    "ΚΥΑ_ΑΑΔΕ": ["Κοινή Υπουργική Απόφαση", "Απόφαση"],
+    "ΕΓΚΥΚΛΙΟΣ": ["Εγκύκλιος"],
+    "ΕΓΚΥΚΛΙΟΣ_ΑΑΔΕ": ["Εγκύκλιος", "Ε.", "Πολ."],
+    "ΠΟΛ": ["Πολ.", "ΠΟΛ", "Εγκύκλιος"],
+    "ΓΕΝ_ΕΓΓΡΑΦΟ": ["Έγγραφο", "Εγκύκλιος"],
+    "ΥΔ": ["Υγειονομική Διάταξη", "Απόφαση"]
+  },
+
+  "fek_issue_labels": {
+    "Α": ["Α", "Α'", "Α΄", "ΦΕΚ Α"],
+    "Β": ["Β", "Β'", "Β΄", "ΦΕΚ Β"],
+    "Γ": ["Γ", "Γ'", "Γ΄"],
+    "Δ": ["Δ", "Δ'", "Δ΄", "ΦΕΚ Δ"],
+    "ΑΑΠ": ["ΑΑΠ", "Α.Α.Π."],
+    "ΥΟΔΔ": ["ΥΟΔΔ", "Υ.Ο.Δ.Δ."]
+  },
+
+  "court_labels": {
+    "ΣΤΕ": ["Συμβούλιο της Επικρατείας", "ΣτΕ"],
+    "ΔΕΕ": ["Δικαστήριο Ευρωπαϊκής Ένωσης", "ΔΕΕ", "ΔΕΚ"]
+  },
+
+  "results": {
+    "row": ["table.results tbody tr", ".search-result-item", ".results-list li", "table tbody tr:has(a[href*='document'])"],
+    "link": ["a[href*='documentId']", "a[href*='document']"],
+    "no_results_marker": ["text=Δεν βρέθηκαν", "text=Κανένα αποτέλεσμα", "text=0 αποτελέσματα"],
+    "max_rows": 25
+  },
+
+  "document_view": {
+    "codified_tab": ["a:has-text('Κωδικοποιημένο')", "button:has-text('Κωδικοποίηση')", "a:has-text('Ισχύον κείμενο')"],
+    "show_all": ["a:has-text('Όλα τα άρθρα')", "a:has-text('Πλήρες κείμενο')", "a:has-text('Εμφάνιση όλων')"],
+    "content": ["#documentContent", ".document-body", ".documentBody", "article", "main"],
+    "site_export": ["a:has-text('PDF')", "a:has-text('Word')"],
+    "remove_from_content": ["script", "style", "noscript", "nav", "button", "form", ".toolbar", ".breadcrumb"]
+  },
+
+  "session_expired_markers": ["text=Page Expired", "text=Η σελίδα έληξε", "text=Η συνεδρία έληξε", "text=Session expired"]
+}
