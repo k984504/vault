@@ -4,11 +4,15 @@
   2. End-to-end του agent έναντι τοπικού mock τύπου Wicket (χωρίς Νομοτέλεια):
      login -> αναζήτηση ΦΕΚ/αριθμού -> disambiguation -> MD/PDF/metadata -> logout,
      και --update χωρίς αλλαγή κειμένου.
+  3. Δοκιμές παλινδρόμησης: κάλυψη του --update, επιλογή αποτελέσματος, αποτυχίες λήψης,
+     έλεγχος ταυτότητας εγγράφου.
 
 Εκτέλεση:  python -m pytest -q tests
 """
 from __future__ import annotations
 
+import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -23,6 +27,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(HERE))
 
+from act_match import CITED, NONE, OWN, identify  # noqa: E402
 from act_parser import find_acts, find_feks  # noqa: E402
 
 
@@ -169,3 +174,179 @@ def test_agent_end_to_end(sandbox):
                    capture_output=True)
     idx = (sandbox / "output" / "INDEX_ΑΝΑ_ΕΝΟΤΗΤΑ.md").read_text(encoding="utf-8")
     assert "Γ.3 ΕΕΔΜΚ" in idx and "✓" in idx and "✗" in idx
+
+
+# ---------------------------------------------------------------------------
+# 3. Δοκιμές παλινδρόμησης
+# ---------------------------------------------------------------------------
+
+needs_browser = pytest.mark.skipif(not _chromium_available(),
+                                   reason="Δεν υπάρχει διαθέσιμος Chromium για Playwright")
+LAW = {"canonical_id": "Ν_5306_2026", "category": "ΝΟΜΟΘΕΣΙΑ_ΕΛΛΗΝΙΚΗ", "act_type": "Ν", "act_number": "5306",
+       "act_year": 2026, "fek": {"issue": "Α", "number": 88, "year": 2026}, "title_hint": "Κώδικας"}
+
+
+@pytest.fixture(scope="module")
+def agent_mod(tmp_path_factory):
+    os.environ["NOMOTELIA_AGENT_ROOT"] = str(tmp_path_factory.mktemp("root"))
+    try:
+        spec = importlib.util.spec_from_file_location("nomotelia_agent", ROOT / "scripts" / "02_nomotelia_agent.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        del os.environ["NOMOTELIA_AGENT_ROOT"]
+    return mod
+
+
+@pytest.fixture()
+def law_doc():
+    """Το έγγραφο 1001 του mock, με επαναφορά μετά τη δοκιμή."""
+    import mock_site
+    original = dict(mock_site.DOCS["1001"])
+    yield mock_site.DOCS["1001"]
+    mock_site.DOCS["1001"] = original
+
+
+def _manifest(root: Path) -> dict:
+    return json.loads((root / "data" / "manifest.json").read_text(encoding="utf-8"))
+
+
+def _reports(root: Path) -> str:
+    return "".join(p.read_text(encoding="utf-8") for p in (root / "data").glob("changes_*.md"))
+
+
+def test_update_covers_whole_catalogue(agent_mod):
+    """Σφάλμα 1: με όριο 60, το --update έλεγχε πάντα τις ίδιες 60 πράξεις."""
+    catalog = [{"canonical_id": f"Ν_{i}_2020", "category": "ΝΟΜΟΘΕΣΙΑ_ΕΛΛΗΝΙΚΗ"} for i in range(242)]
+    manifest = {a["canonical_id"]: {"status": "done", "document_id": "1", "sha256": "x",
+                                    "downloaded_at": "2026-01-01T00:00:00"} for a in catalog}
+    args = argparse.Namespace(primary_only=False, categories=None, only=None, update=True, retry_failed=False)
+    checked = set()
+    for week in range(1, 6):
+        for a in agent_mod.select_acts(catalog, manifest, args)[:60]:
+            manifest[a["canonical_id"]]["last_checked"] = f"2026-02-{week:02d}T07:40:00"
+            checked.add(a["canonical_id"])
+    assert len(checked) == 242
+
+    # Μόνιμα μη διαθέσιμα έγγραφα δεν μονοπωλούν το όριο
+    for a in catalog[:60]:
+        manifest[a["canonical_id"]].update(last_checked="2026-01-01T00:00:00", last_attempt="2026-03-01T07:40:00",
+                                           check_failures=3)
+    nxt = {a["canonical_id"] for a in agent_mod.select_acts(catalog, manifest, args)[:60]}
+    assert not nxt & {a["canonical_id"] for a in catalog[:60]}
+
+
+@pytest.mark.parametrize("texts,expected", [
+    (["Εγκύκλιος ΥΠΕΝ 777/2026 — Εφαρμογή διατάξεων του ν. 5306/2026"], -2),
+    (["Ν. 5317/2026 — Τροποποίηση του ν. 5306/2026 (ΦΕΚ Α' 108/10.07.2026)"], -2),
+    (["Εγκύκλιος 777/2026 — Εφαρμογή του ν. 5306/2026", "Ν. 5400/2026 Λοιπές διατάξεις"], -2),
+    (["Εγκύκλιος 777/2026 — Εφαρμογή του ν. 5306/2026", "Ν. 5306/2026 Κώδικας (ΦΕΚ Α' 88/08.06.2026)"], 1),
+    ([], -1),
+])
+def test_citing_act_is_never_selected(agent_mod, monkeypatch, texts, expected):
+    """Σφάλμα 2: πράξη που απλώς αναφέρει τον νόμο επιλεγόταν ως ο ίδιος ο νόμος."""
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert agent_mod.choose_result(LAW, [{"text": t} for t in texts])[0] == expected
+
+
+def test_llm_cannot_select_citing_act(agent_mod, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy")
+    monkeypatch.setattr(agent_mod, "pick_with_llm", lambda act, texts: (0, "λάθος"))
+    idx, _ = agent_mod.choose_result(LAW, [{"text": "Εγκύκλιος 777/2026 — Εφαρμογή του ν. 5306/2026"}])
+    assert idx == -2
+
+
+def _act(act_type, number, year, protocol=None, fek=None):
+    return {"act_type": act_type, "act_number": number, "act_year": year, "protocol": protocol, "fek": fek}
+
+
+@pytest.mark.parametrize("act,text,expected", [
+    (LAW, "ΦΕΚ 88/Α/08.06.2026 Νόμος 5306/2026 Κώδικας", OWN),
+    (LAW, "Νόμος 5306 2026 Κώδικας", OWN),                               # χωριστές στήλες πίνακα
+    (LAW, "Ν. 5306/2026 — Τροποποίηση του ν. 4495/2017", OWN),
+    (LAW, "Ν. 5306/2025 (ΦΕΚ Α' 88/2026)", NONE),
+    (LAW, "Ν. 5306/2026 (ΦΕΚ Α' 90/12.06.2026)", CITED),                 # άλλο ΦΕΚ
+    (_act("ΠΔ", "41", 2018), "Ν. 41/2018 Λοιπές διατάξεις", CITED),       # ίδιος αριθμός, άλλο είδος
+    (_act("ΠΔ", "24.5.1985", 1985), "Π.Δ. 24/31.5.1985 (ΦΕΚ Δ' 270)", OWN),
+    (_act("ΠΔ", "24.5.1985", 1985), "Π.Δ. 24.4.1985", NONE),
+    (_act("ΥΑ", "ΥΠΕΝ/ΔΑΟΚΑ/66006/2360", 2023, "ΥΠΕΝ/ΔΑΟΚΑ/66006/2360"),
+     "Υπουργική Απόφαση ΥΠΕΝ/ΔΑΟΚΑ/66006/2360/16.06.2023", OWN),
+    (_act("ΑΠΟΦΑΣΗ_ΑΑΔΕ", "Α.1201", 2026), "Απόφαση ΑΑΔΕ A.1201/01.10.2026", OWN),  # λατινικό A
+    (_act("ΣΤΕ", "146", 2025), "ΣτΕ Ολ. 146/2025 — Κίνητρα ΝΟΚ", OWN),
+])
+def test_identify(act, text, expected):
+    assert identify(act, text) == expected
+
+
+@needs_browser
+def test_change_after_outage_is_reported(sandbox, law_doc):
+    """Σφάλμα 3: προσωρινή αποτυχία έβγαζε την πράξη από τον εβδομαδιαίο έλεγχο."""
+    import mock_site
+    _run(sandbox, "--only", "Ν_5306_2026")
+    sha = _manifest(sandbox)["Ν_5306_2026"]["sha256"]
+
+    saved = mock_site.DOCS.pop("1001")  # μη διαθέσιμο έγγραφο
+    try:
+        _run(sandbox, "--update")
+    finally:
+        mock_site.DOCS["1001"] = saved
+    law = _manifest(sandbox)["Ν_5306_2026"]
+    assert law["status"] == "done" and law["sha256"] == sha
+    assert law["check_error"] and law["check_failures"] == 1
+
+    law_doc["body"] += "<p>Νέα παράγραφος.</p>"
+    _run(sandbox, "--update")
+    law = _manifest(sandbox)["Ν_5306_2026"]
+    assert law["changed"] is True and law["sha256"] != sha and law["check_error"] is None
+    assert _reports(sandbox).count("Ν_5306_2026**") == 1
+
+
+@needs_browser
+def test_outage_does_not_repeat_old_change(sandbox, law_doc):
+    """Σφάλμα 4: μετά από αποτυχία, παλιά αλλαγή αναφερόταν ξανά ως νέα."""
+    import mock_site
+    _run(sandbox, "--only", "Ν_5306_2026")
+    law_doc["body"] += "<p>Νέα παράγραφος.</p>"
+    _run(sandbox, "--update")
+    assert _reports(sandbox).count("Ν_5306_2026**") == 1
+
+    saved = mock_site.DOCS.pop("1001")
+    try:
+        _run(sandbox, "--update")
+    finally:
+        mock_site.DOCS["1001"] = saved
+    assert _manifest(sandbox)["Ν_5306_2026"]["changed"] is False
+    assert _reports(sandbox).count("Ν_5306_2026**") == 1
+
+
+@needs_browser
+def test_unverified_document_is_not_saved(sandbox):
+    """Σφάλμα 5: αποθηκευόταν άσχετη πράξη ή ολόκληρη η σελίδα με τα μενού."""
+    overrides = sandbox / "data" / "overrides.json"
+    # α) λάθος documentId
+    overrides.write_text(json.dumps({"Ν_5306_2026": "2002"}), encoding="utf-8")
+    _run(sandbox, "--only", "Ν_5306_2026")
+    law = _manifest(sandbox)["Ν_5306_2026"]
+    assert law["status"] == "error" and "ταυτότητα" in law["note"] and "md" not in law
+    assert not list((sandbox / "output").rglob("*.md"))
+
+    # β) ρητή επιβεβαίωση από τον χρήστη
+    overrides.write_text(json.dumps({"Ν_5306_2026": {"documentId": "2002", "confirmed": True}}), encoding="utf-8")
+    _run(sandbox, "--only", "Ν_5306_2026")
+    assert _manifest(sandbox)["Ν_5306_2026"]["status"] == "done"
+
+    # γ) διόρθωση του documentId: δεν είναι τροποποίηση κειμένου
+    overrides.write_text(json.dumps({"Ν_5306_2026": "1001"}), encoding="utf-8")
+    _run(sandbox, "--only", "Ν_5306_2026")
+    law = _manifest(sandbox)["Ν_5306_2026"]
+    assert law["document_id"] == "1001" and law["changed"] is False and _reports(sandbox) == ""
+
+    # δ) selector περιεχομένου που δεν ταιριάζει
+    (sandbox / "data" / "manifest.json").unlink()
+    sel_path = sandbox / "config" / "selectors.json"
+    sel = json.loads(sel_path.read_text(encoding="utf-8"))
+    sel["document_view"]["content"] = [".ανύπαρκτο"]
+    sel_path.write_text(json.dumps(sel, ensure_ascii=False), encoding="utf-8")
+    _run(sandbox, "--only", "Ν_5306_2026")
+    law = _manifest(sandbox)["Ν_5306_2026"]
+    assert law["status"] == "error" and "document_view.content" in law["note"]

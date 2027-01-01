@@ -1,5 +1,5 @@
 {
-  "_comment": "Κάθε κλειδί δέχεται ΛΙΣΤΑ εναλλακτικών selectors (δοκιμάζονται με τη σειρά, κρατείται ο πρώτος ορατός). Μετά το 'playwright codegen' αντικαταστήστε/προσθέστε στην ΑΡΧΗ κάθε λίστας τους ακριβείς selectors της Νομοτέλειας. Μην χρησιμοποιείτε δυναμικά Wicket ids (#id1a): προτιμήστε [name$='...'], role, label ή κείμενο.",
+  "_comment": "ΓΕΝΙΚΟΙ selectors: ΔΕΝ έχουν επιβεβαιωθεί στην πραγματική σελίδα. Κάθε κλειδί δέχεται ΛΙΣΤΑ εναλλακτικών selectors (δοκιμάζονται με τη σειρά, κρατείται ο πρώτος ορατός). Μετά το 'playwright codegen' αντικαταστήστε/προσθέστε στην ΑΡΧΗ κάθε λίστας τους ακριβείς selectors της Νομοτέλειας. Μην χρησιμοποιείτε δυναμικά Wicket ids (#id1a): προτιμήστε [name$='...'], role, label ή κείμενο.",
 
   "urls": {
     "login": "https://nomotelia.gr/nservice22/login",
@@ -82,7 +82,8 @@
   "document_view": {
     "codified_tab": ["a:has-text('Κωδικοποιημένο')", "button:has-text('Κωδικοποίηση')", "a:has-text('Ισχύον κείμενο')"],
     "show_all": ["a:has-text('Όλα τα άρθρα')", "a:has-text('Πλήρες κείμενο')", "a:has-text('Εμφάνιση όλων')"],
-    "content": ["#documentContent", ".document-body", ".documentBody", "article", "main"],
+    "title": [],
+    "content": ["#documentContent", ".document-body", ".documentBody"],
     "site_export": ["a:has-text('PDF')", "a:has-text('Word')"],
     "remove_from_content": ["script", "style", "noscript", "nav", "button", "form", ".toolbar", ".breadcrumb"]
   },
