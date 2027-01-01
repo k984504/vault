@@ -1,0 +1,83 @@
+name: test-nomotelia-agent
+
+# Δοκιμές pytest του nomotelia_agent/ έναντι τοπικού mock.
+# Δεν απαιτούνται κωδικοί και δεν γίνεται σύνδεση στη Νομοτέλεια.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pytest:
+    name: pytest (${{ matrix.os }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: nomotelia_agent
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Το Task Scheduler εκτελεί το script με Windows PowerShell 5.1 (powershell.exe),
+      # γι' αυτό shell: powershell και όχι pwsh. Γίνεται μόνο ανάλυση, όχι εκτέλεση.
+      - name: Check run_weekly.ps1 syntax (not executed)
+        if: runner.os == 'Windows' && hashFiles('nomotelia_agent/run_weekly.ps1') != ''
+        shell: powershell
+        run: |
+          $path = (Resolve-Path .\run_weekly.ps1).Path
+          $tokens = $null
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+          $errors | ForEach-Object { Write-Host "line $($_.Extent.StartLineNumber): $($_.Message)" }
+          if ($errors.Count -gt 0) { exit 1 }
+          Write-Host "run_weekly.ps1: no syntax errors"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: nomotelia_agent/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Install Chromium (Linux)
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps chromium
+
+      - name: Install Chromium (Windows)
+        if: runner.os == 'Windows'
+        run: python -m playwright install chromium
+
+      # Χωρίς Chromium η δοκιμή end-to-end παρακάμπτεται σιωπηλά (skip).
+      # Εδώ το job αποτυγχάνει αντί να εμφανιστεί επιτυχές.
+      - name: Verify Chromium starts
+        run: python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()"
+
+      # Δικλίδα: ακόμη και από λάθος, καμία δοκιμή δεν φτάνει στη Νομοτέλεια.
+      - name: Block nomotelia.gr (Linux)
+        if: runner.os == 'Linux'
+        run: echo "0.0.0.0 nomotelia.gr www.nomotelia.gr" | sudo tee -a /etc/hosts
+
+      - name: Block nomotelia.gr (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n0.0.0.0 nomotelia.gr www.nomotelia.gr"
+
+      - name: Run tests
+        run: python -m pytest -q -rs tests
