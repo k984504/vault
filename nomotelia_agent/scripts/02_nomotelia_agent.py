@@ -40,6 +40,7 @@ from urllib.parse import parse_qs, urljoin, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from act_match import CITED, NONE, OWN, identify  # noqa: E402
 from act_parser import norm_upper  # noqa: E402
 from common import (  # noqa: E402
     CATALOG_NORM,
@@ -58,6 +59,8 @@ from common import (  # noqa: E402
 log = setup_logging("agent")
 
 OVERRIDES = DATA_DIR / "overrides.json"
+HEAD_CHARS = 600         # αρχή εγγράφου στην οποία αναζητούνται αριθμός και έτος της πράξης
+MAX_CHECK_FAILURES = 3   # διαδοχικές αποτυχίες ελέγχου πριν η πράξη πάψει να προηγείται
 
 LEGISLATION_TYPES = {"Ν", "ΝΔ", "ΑΝ", "ΠΔ", "ΥΑ", "ΚΥΑ", "ΑΠΟΦΑΣΗ_ΑΑΔΕ", "ΚΥΑ_ΑΑΔΕ", "ΥΔ",
                      "ΑΓΝΩΣΤΟΣ_ΤΥΠΟΣ", "ΑΠΟΦΑΣΗ_ΡΑΕ", "ΟΔΗΓΙΑ_ΑΠΔΠΧ"}
@@ -229,20 +232,26 @@ def choose_result(act: dict, candidates: list[dict]) -> tuple[int, str]:
     """Επιστρέφει (δείκτης, αιτιολογία)· -1 = καμία επιλογή, -2 = αμφίσημο."""
     if not candidates:
         return -1, "Κανένα αποτέλεσμα"
-    scored = sorted(((score_candidate(act, c["text"]), i) for i, c in enumerate(candidates)), reverse=True)
-    best, bi = scored[0]
-    second = scored[1][0] if len(scored) > 1 else -99
-    if best >= 6 and best - second >= 2:
-        return bi, f"Ντετερμινιστική επιλογή (score {best} vs {second})"
-    if len(candidates) == 1 and best >= 3:
-        return 0, f"Μοναδικό αποτέλεσμα (score {best})"
+    # Υποψήφια είναι μόνο τα αποτελέσματα που ΕΙΝΑΙ η πράξη· όσα απλώς την αναφέρουν
+    # (εφαρμοστικές εγκύκλιοι, τροποποιητικοί νόμοι) δεν επιλέγονται, όσο υψηλό score κι αν έχουν.
+    verdicts = [identify(act, c["text"]) for c in candidates]
+    scored = sorted(((score_candidate(act, c["text"]), i) for i, c in enumerate(candidates)
+                     if verdicts[i] == OWN), reverse=True)
+    if len(scored) == 1:
+        return scored[0][1], f"Ντετερμινιστική επιλογή (ταύτιση αριθμού/έτους, score {scored[0][0]})"
+    if len(scored) > 1 and scored[0][0] - scored[1][0] >= 2:
+        return scored[0][1], f"Ντετερμινιστική επιλογή (score {scored[0][0]} vs {scored[1][0]})"
     if os.getenv("GEMINI_API_KEY"):
         try:
             idx, reason = pick_with_llm(act, [c["text"] for c in candidates])
-            return idx, f"LLM: {reason}"
+            if idx < 0 or verdicts[idx] != CITED:
+                return idx, f"LLM: {reason}"
+            log.warning("Απορρίφθηκε επιλογή LLM: το αποτέλεσμα απλώς αναφέρει την πράξη")
         except Exception as e:  # δίκτυο/ποσόστωση: δεν σταματάμε τη ροή
             log.warning("LLM disambiguation απέτυχε: %s", e)
-    return -2, f"Αμφίσημο (score {best} vs {second}) — ορίστε documentId στο data/overrides.json"
+    why = (f"{len(scored)} ισοδύναμα αποτελέσματα" if scored
+           else "κανένα αποτέλεσμα δεν ταυτίζεται με την ίδια την πράξη")
+    return -2, f"Αμφίσημο ({why}) — ορίστε documentId στο data/overrides.json"
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +260,10 @@ def choose_result(act: dict, candidates: list[dict]) -> tuple[int, str]:
 
 class SessionExpired(Exception):
     pass
+
+
+class InvalidDocument(Exception):
+    """Η σελίδα που άνοιξε δεν είναι (αποδεδειγμένα) το κείμενο της ζητούμενης πράξης."""
 
 
 class NomoteliaAgent:
@@ -517,9 +530,13 @@ class NomoteliaAgent:
                     pass
         self.check_expired(page)
         content = self.find("document_view.content", timeout_ms=5000, page=page)
-        html = content.inner_html() if content is not None else page.locator("body").inner_html()
-        title = page.title()
-        return {"html": html, "title": title, "url": page.url}
+        if content is None or not content.inner_text().strip():
+            raise InvalidDocument("Δεν εντοπίστηκε το κύριο κείμενο του εγγράφου — ελέγξτε το "
+                                  "document_view.content στο config/selectors.json")
+        heading = self.find("document_view.title", timeout_ms=500, page=page)
+        return {"html": content.inner_html(), "title": page.title(), "url": page.url,
+                "heading": heading.inner_text() if heading is not None else "",
+                "head": content.inner_text()[:HEAD_CHARS]}
 
     def clean_html(self, html: str) -> str:
         from bs4 import BeautifulSoup
@@ -579,6 +596,22 @@ class NomoteliaAgent:
 # ---------------------------------------------------------------------------
 # Αποθήκευση
 # ---------------------------------------------------------------------------
+
+def verify_identity(act: dict, doc: dict) -> None:
+    """Αποδέχεται το έγγραφο μόνο αν ο τίτλος ή η αρχή του ταυτίζεται με την πράξη."""
+    for source in ("heading", "title", "head"):
+        verdict = identify(act, doc.get(source) or "")
+        if verdict == OWN:
+            return
+        if verdict == CITED:
+            break
+    else:
+        verdict = NONE
+    problem = ("το έγγραφο απλώς αναφέρει την πράξη ή έχει άλλο ΦΕΚ" if verdict == CITED
+               else "ο αριθμός/έτος της πράξης δεν εντοπίζεται στον τίτλο ή στην αρχή του εγγράφου")
+    seen = re.sub(r"\s+", " ", doc.get("heading") or doc["title"] or doc["head"]).strip()[:120]
+    raise InvalidDocument(f"Δεν επιβεβαιώθηκε η ταυτότητα: {problem} (άνοιξε: «{seen}»)")
+
 
 def save_document(agent: NomoteliaAgent, act: dict, doc: dict, document_id: Optional[str],
                   prev: Optional[dict]) -> dict:
@@ -643,6 +676,45 @@ def save_document(agent: NomoteliaAgent, act: dict, doc: dict, document_id: Opti
 # Κύρια ροή
 # ---------------------------------------------------------------------------
 
+def has_valid_copy(entry: dict) -> bool:
+    return bool(entry.get("sha256"))
+
+
+def update_priority(entry: dict) -> str:
+    """Χρόνος τελευταίου επιτυχούς ελέγχου· μετά από επανειλημμένες αποτυχίες, της τελευταίας
+    προσπάθειας, ώστε μόνιμα μη διαθέσιμα έγγραφα να μη δεσμεύουν το όριο της εκτέλεσης."""
+    checked = entry.get("last_checked") or entry.get("downloaded_at") or ""
+    if entry.get("check_failures", 0) >= MAX_CHECK_FAILURES:
+        return max(checked, entry.get("last_attempt") or "")
+    return checked
+
+
+def failed_entry(prev: dict, act: dict, status: str, note: str, **extra) -> dict:
+    """Εγγραφή αποτυχίας. Αν υπάρχει ήδη έγκυρο κείμενο, η πράξη παραμένει «done» με το τελευταίο
+    έγκυρο SHA-256 και η αποτυχία καταγράφεται χωριστά, ώστε να συνεχίσει να ελέγχεται."""
+    entry = {**prev, "canonical_id": act["canonical_id"], "category": act["category"],
+             "last_attempt": now_iso(), "attempts": prev.get("attempts", 0) + 1, "changed": False}
+    if has_valid_copy(prev):
+        entry.update(status="done", check_error=f"{status}: {note}"[:500],
+                     check_failures=prev.get("check_failures", 0) + 1)
+    else:
+        entry.update(status=status, note=note[:500], **extra)
+    return entry
+
+
+def parse_overrides(raw: dict) -> dict:
+    """{canonical_id: "id"} ή {canonical_id: {"documentId": "id", "confirmed": true}}."""
+    out = {}
+    for cid, v in raw.items():
+        if cid.startswith("_"):
+            continue
+        v = v if isinstance(v, dict) else {"documentId": v}
+        doc_id = str(v.get("documentId") or "").strip()
+        if doc_id and "ΒΑΛΤΕ" not in doc_id:
+            out[cid] = {"document_id": doc_id, "confirmed": v.get("confirmed") is True}
+    return out
+
+
 def select_acts(catalog: list[dict], manifest: dict, args) -> list[dict]:
     acts = [a for a in catalog if a.get("downloadable", True)]
     if args.primary_only:
@@ -653,8 +725,11 @@ def select_acts(catalog: list[dict], manifest: dict, args) -> list[dict]:
         wanted = set(args.only)
         acts = [a for a in acts if a["canonical_id"] in wanted]
     if args.update:
-        return [a for a in acts if manifest.get(a["canonical_id"], {}).get("status") == "done"
+        acts = [a for a in acts if has_valid_copy(manifest.get(a["canonical_id"], {}))
                 and manifest[a["canonical_id"]].get("document_id")]
+        # Πρώτα όσες έχουν μείνει περισσότερο ανέλεγκτες: με όριο ανά εκτέλεση, διαδοχικές
+        # εκτελέσεις καλύπτουν ολόκληρο τον κατάλογο.
+        return sorted(acts, key=lambda a: update_priority(manifest[a["canonical_id"]]))
     retry = {"not_found", "error", "ambiguous"} if args.retry_failed else set()
     out = []
     for a in acts:
@@ -672,7 +747,8 @@ def process_act(agent: NomoteliaAgent, act: dict, manifest: dict, overrides: dic
     entry = {**prev, "canonical_id": cid, "category": act["category"], "last_attempt": now_iso(),
              "attempts": prev.get("attempts", 0) + 1}
 
-    doc_id = overrides.get(cid) or (prev.get("document_id") if update else None)
+    override = overrides.get(cid, {})
+    doc_id = override.get("document_id") or (prev.get("document_id") if update else None)
     page = None
     if doc_id:
         log.info("   · απευθείας άνοιγμα documentId=%s", doc_id)
@@ -700,35 +776,45 @@ def process_act(agent: NomoteliaAgent, act: dict, manifest: dict, overrides: dic
             human_sleep(0.5)
         if page is None and ambiguous:
             reason, results = ambiguous
-            entry.update(status="ambiguous", candidates=[
+            return failed_entry(prev, act, "ambiguous", reason, search_log=tried, candidates=[
                 {"text": r["text"][:250], "document_id": r["document_id"], "href": strip_jsessionid(r["href"])}
-                for r in results[:10]], search_log=tried, note=reason)
-            return entry
+                for r in results[:10]])
         if page is None:
-            entry.update(status="not_found", search_log=tried, note="Καμία στρατηγική δεν επέστρεψε την πράξη")
-            return entry
+            return failed_entry(prev, act, "not_found", "Καμία στρατηγική δεν επέστρεψε την πράξη",
+                                search_log=tried)
 
-    doc = agent.extract_document(page)
-    document_id = extract_document_id(doc["url"]) or doc_id
-    saved = save_document(agent, act, doc, document_id, prev if prev.get("status") == "done" else None)
-    if page is not agent.page:
-        page.close()
+    try:
+        doc = agent.extract_document(page)
+        if not override.get("confirmed"):
+            verify_identity(act, doc)
+        document_id = extract_document_id(doc["url"]) or doc_id
+        # Σύγκριση μόνο με το ίδιο έγγραφο: η διόρθωση documentId δεν είναι τροποποίηση κειμένου
+        same_doc = str(prev.get("document_id")) == str(document_id)
+        saved = save_document(agent, act, doc, document_id, prev if has_valid_copy(prev) and same_doc else None)
+    except Exception:
+        if page is not agent.page:  # αναδυόμενο παράθυρο: θα κλείσει πριν το στιγμιότυπο της main
+            agent.snapshot(cid, page)
+        raise
+    finally:
+        if page is not agent.page:
+            page.close()
     entry.update(status="done", document_id=document_id, document_url=strip_jsessionid(doc["url"]),
-                 downloaded_at=now_iso(), note=None, candidates=None, **saved)
+                 downloaded_at=now_iso(), last_checked=now_iso(), check_failures=0, check_error=None,
+                 note=None, candidates=None, **saved)
     log.info("   ✓ %s (documentId=%s, sha256=%s…%s)", cid, document_id, saved["sha256"][:10],
              " — ΑΛΛΑΓΗ ΚΕΙΜΕΝΟΥ" if saved["changed"] else "")
     return entry
 
 
-def write_change_report(changes: list[dict]) -> Optional[Path]:
-    if not changes:
-        return None
+def append_change_report(entry: dict, sections: list[str]) -> Path:
+    """Προσθέτει μία αλλαγή στην αναφορά της ημέρας, αμέσως μόλις εντοπιστεί: ούτε διακοπή της
+    εκτέλεσης ούτε δεύτερη εκτέλεση την ίδια ημέρα χάνει καταγεγραμμένες αλλαγές."""
     path = DATA_DIR / f"changes_{datetime.now():%Y%m%d}.md"
-    lines = [f"# Τροποποιήσεις κωδικοποιημένων κειμένων — {datetime.now():%d.%m.%Y}", ""]
-    for c in changes:
-        lines.append(f"- **{c['canonical_id']}** — ενότητες: {', '.join(c.get('sections', []))} — "
-                     f"νέο κείμενο: `{c['md']}`")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    with path.open("a", encoding="utf-8") as fh:
+        if fh.tell() == 0:
+            fh.write(f"# Τροποποιήσεις κωδικοποιημένων κειμένων — {datetime.now():%d.%m.%Y}\n\n")
+        fh.write(f"- **{entry['canonical_id']}** — ενότητες: {', '.join(sections)} — "
+                 f"νέο κείμενο: `{entry['md']}`\n")
     return path
 
 
@@ -754,8 +840,7 @@ def main() -> None:
     if selectors is None:
         raise SystemExit(f"Δεν βρέθηκε {SELECTORS}")
     manifest: dict = read_json(MANIFEST, {})
-    overrides: dict = {k: str(v) for k, v in read_json(OVERRIDES, {}).items()
-                       if not k.startswith("_") and v and "ΒΑΛΤΕ" not in str(v)}
+    overrides = parse_overrides(read_json(OVERRIDES, {}))
 
     todo = select_acts(catalog, manifest, args)
     cap = args.limit or int(env_float("MAX_DOCS_PER_RUN", 60))
@@ -776,7 +861,7 @@ def main() -> None:
 
     headless = os.getenv("HEADLESS", "false").strip().lower() in ("1", "true", "yes", "ναι")
     long_pause_every = int(env_float("LONG_PAUSE_EVERY", 20))
-    changes: list[dict] = []
+    report: Optional[Path] = None
     stats = {"done": 0, "not_found": 0, "ambiguous": 0, "error": 0}
 
     with sync_playwright() as pw:
@@ -800,17 +885,16 @@ def main() -> None:
                     except Exception as e:
                         log.error("   ✗ %s: %s", cid, e)
                         agent.snapshot(cid)
-                        entry = {**manifest.get(cid, {}), "canonical_id": cid, "status": "error",
-                                 "note": str(e)[:500], "last_attempt": now_iso()}
+                        entry = failed_entry(manifest.get(cid, {}), act, "error", str(e))
                         break
                 if entry is None:
-                    entry = {**manifest.get(cid, {}), "canonical_id": cid, "status": "error",
-                             "note": "Επαναλαμβανόμενη λήξη συνεδρίας", "last_attempt": now_iso()}
+                    entry = failed_entry(manifest.get(cid, {}), act, "error", "Επαναλαμβανόμενη λήξη συνεδρίας")
                 manifest[cid] = entry
                 write_json_atomic(MANIFEST, manifest)  # checkpoint
-                stats[entry["status"]] = stats.get(entry["status"], 0) + 1
+                outcome = "error" if entry.get("check_error") else entry["status"]
+                stats[outcome] = stats.get(outcome, 0) + 1
                 if entry.get("changed"):
-                    changes.append({**entry, "sections": act.get("sections", [])})
+                    report = append_change_report(entry, act.get("sections", []))
                 human_sleep()
                 if long_pause_every and n % long_pause_every == 0 and n < len(todo):
                     log.info("   … μεγάλη παύση (fair use)")
@@ -821,7 +905,6 @@ def main() -> None:
             agent.logout()
             agent.close()
 
-    report = write_change_report(changes)
     log.info("Σύνοψη: %s", ", ".join(f"{k}={v}" for k, v in stats.items()))
     if report:
         log.info("Αναφορά αλλαγών: %s", report)
